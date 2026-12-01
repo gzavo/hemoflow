@@ -96,6 +96,9 @@ def main():
         sub = crop_to_surface(grid, surface).point_data_to_cell_data()
         u = np.asarray(sub.cell_data[name])[mask]
         mag = np.linalg.norm(u, axis=1)
+        if not np.isfinite(mag).all():
+            raise SystemExit(f"{os.path.basename(path)}: non-finite velocity in the sac, the simulation has "
+                             "probably become unstable (reduce dt)")
         keep = mag > args.threshold
         n = int(keep.sum())
         mean = float(mag[keep].mean()) if n else 0.0  # uniform cells: volume weights are equal

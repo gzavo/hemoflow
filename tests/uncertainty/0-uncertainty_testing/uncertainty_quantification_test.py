@@ -2,17 +2,29 @@ import easyvvuq as uq
 from dask.distributed import Client
 import argparse
 import os
+import shutil
 import time
 import numpy as np
 import glob
-# For hemoflow use the feature-aneurysm branch
-SOFTWARE_PATH = "/home/nan/Documents/github/hemoflow/"
-SOFTWARE_PATH = os.path.abspath(SOFTWARE_PATH)
+# Repository root (this file lives in tests/<kind>/<case>/)
+SOFTWARE_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+)
 # HEMOFLOW_PATH='/mnt/d/1_Github/VascuTreatCFD/hemoflowcfd/build/hemoflow'
-HEMOFLOW_PATH = os.path.join(SOFTWARE_PATH, "build", "hemoFlow")
+HEMOFLOW_PATH = os.path.join(SOFTWARE_PATH, "build-gpu", "hemoFlow")
 HEMOFLOW_PATH = os.path.abspath(HEMOFLOW_PATH)
 
+PREPRPOCESSOR_PATH = os.path.abspath(os.path.join(SOFTWARE_PATH, "preprocessor", "main.py"))
 SACK_SCRIPT_PATH = os.path.abspath(os.path.join(SOFTWARE_PATH, "utils", "sack_mean_velocity.py"))
+# MPI launcher of the NVIDIA HPC SDK that built the GPU solver (override with $MPIRUN)
+_NVC = shutil.which("nvc++")
+MPIRUN = os.environ.get("MPIRUN") or (
+    os.path.join(os.path.dirname(os.path.realpath(_NVC)), "..", "..", "comm_libs", "mpi", "bin", "mpirun")
+    if _NVC else "mpirun"
+)
+MPIRUN = os.path.abspath(MPIRUN) if os.sep in MPIRUN else MPIRUN
+# One MPI rank = one GPU. The case runs on the GPU of rank 0.
+MPI_RANKS = 1
 TEMPLATE_DIR_PATH = "campaign_dir"
 TEMPLATE_DIR_PATH = os.path.abspath(TEMPLATE_DIR_PATH)
 
@@ -47,10 +59,14 @@ def run_uncertainty_quantification(client_param):
     actions = uq.actions.Actions(
         uq.actions.CreateRunDirectory(root=work_dir, flatten=True),
         uq.actions.ExecuteLocal("cp --recursive " + TEMPLATE_DIR_PATH + "/. ./"),
+        # Voxelization (input/input_aneurisk_vox.config -> input/vox_C0002_*.npz)
+        uq.actions.ExecuteLocal(
+            f"conda run --live-stream -n hemoflow python {PREPRPOCESSOR_PATH} ./input/input_aneurisk_vox.config"
+        ),
         uq.actions.Encode(encoder),
         # Simulation
         #!RUNNING ON 6 CORES
-        uq.actions.ExecuteLocal("mpirun -n 6 " + HEMOFLOW_PATH + " input.xml"),
+        uq.actions.ExecuteLocal(f"{MPIRUN} -n {MPI_RANKS} " + HEMOFLOW_PATH + " input.xml"),
         # Volume-averaged velocity in the aneurysm sac, livestream for stdio
         uq.actions.ExecuteLocal(
             f"conda run --live-stream -n hemoflow python {SACK_SCRIPT_PATH} output "
@@ -79,7 +95,7 @@ if __name__ == "__main__":
 
     """
     Parsing arguments to specify type of run. Possible options:
-    --local - running locally.
+    --local - running locally (default).
     --slurm - running using SLURM with default option dask-jobqueue - deploy Dask
               on common job queuing systems on HPC. Dask-mpi option also available
               for deploying Dask from within an existing MPI environment.
@@ -91,13 +107,13 @@ if __name__ == "__main__":
     )
 
     parser.add_argument(
-        "--local", "-l", help="Run locally.", action="store_true", default=False
+        "--local", "-l", help="Run locally (default).", action="store_true", default=False
     )
     parser.add_argument(
         "--slurm",
         "-s",
-        help="Run using SLURM. Possible options: dask-jobqueue, dask-mpi.",
-        default="dask-jobqueue",
+        help="Run using SLURM instead of locally. Possible options: dask-jobqueue, dask-mpi.",
+        default=None,
     )
 
     args = parser.parse_args()
@@ -105,7 +121,7 @@ if __name__ == "__main__":
     """
     Creating client from dask.distributed according chosen run type.
     """
-    if args.local:
+    if args.local or args.slurm is None:
         print("Running locally")
         client = Client(processes=True, n_workers=1, threads_per_worker=1)
         run_uncertainty_quantification(client)
