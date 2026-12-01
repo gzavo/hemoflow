@@ -8,8 +8,7 @@ within each section.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j 8
-conda env create -f preprocessor/environment.yml          # env "lbmpre", Python 3.12
-conda create -n hemoflow-post -c conda-forge python=3.12 pyvista pandas matplotlib
+conda env create -f environment.yml          # env "hemoflow" (pre- and post-processing), Python 3.12
 ```
 
 Quick regression check: `tests/verification/0-pipe` (README, test case 1).
@@ -246,5 +245,4 @@ release 2.3.0; adds GPU-oriented accelerated lattices, needs C++20).
 - [ ] Campaign scripts in `tests/sensitivity` and `tests/uncertainty` hard-code
       `SOFTWARE_PATH`; make it an argument or environment variable. The pipe campaign's
       `pressure_drop.py` also assumes an output grid in meters starting at (0, 0, 0);
-      take spacing and origin from the geometry file as `tests/verification/0-pipe` does. The aneurysm
-      campaigns depend on LBMpost, which is not public.
+      take spacing and origin from the geometry file as `tests/verification/0-pipe` does.

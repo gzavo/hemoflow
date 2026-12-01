@@ -30,7 +30,7 @@
 
             <type>1</type>
 
-            <label>11</label>
+            <label>10</label>
 
             <timeScaleFunction>input/cerebral_flowrate.txt</timeScaleFunction>  <!-- Scale function for this opening. -->
 

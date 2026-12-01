@@ -13,8 +13,7 @@ HEMOFLOW_PATH = os.path.join(SOFTWARE_PATH, "build", "hemoFlow")
 HEMOFLOW_PATH = os.path.abspath(HEMOFLOW_PATH)
 PREPRPOCESSOR_PATH = os.path.join(SOFTWARE_PATH, "preprocessor", "main.py")
 PREPRPOCESSOR_PATH = os.path.abspath(PREPRPOCESSOR_PATH)
-# For LBMpost use the fix-vvuq branch
-LBMPOST_PATH = "/home/lsandor/00_software/LBMpost/main.py"
+SACK_SCRIPT_PATH = os.path.abspath(os.path.join(SOFTWARE_PATH, "utils", "sack_mean_velocity.py"))
 TEMPLATE_DIR_PATH = "campaign_dir"
 TEMPLATE_DIR_PATH = os.path.abspath(TEMPLATE_DIR_PATH)
 
@@ -65,14 +64,17 @@ def run_sensitivity_study(client_param):
         uq.actions.Encode(encoder_vox),
         # Voxelization
         uq.actions.ExecuteLocal(
-            f"conda run --live-stream -n lbmpre python {PREPRPOCESSOR_PATH} ./input/input_aneurisk_vox.config"
+            f"conda run --live-stream -n hemoflow python {PREPRPOCESSOR_PATH} ./input/input_aneurisk_vox.config"
         ),
         uq.actions.Encode(encoder),
         # Simulation
         #!RUNNING ON 6 CORES
         uq.actions.ExecuteLocal("mpirun -n 6 " + HEMOFLOW_PATH + " input.xml"),
-        # conda env for running LBMpost, livestream for stdio
-        uq.actions.ExecuteLocal("conda run --live-stream -n lbmpost python "+LBMPOST_PATH+" ./ full"),
+        # Volume-averaged velocity in the aneurysm sac, livestream for stdio
+        uq.actions.ExecuteLocal(
+            f"conda run --live-stream -n hemoflow python {SACK_SCRIPT_PATH} output "
+            "input/C0002_aneurysm_sac.stl -o postProc/sack_velocity.csv -s postProc/static_data.csv"
+        ),
         uq.actions.Decode(decoder),
     )
 

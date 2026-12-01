@@ -8,13 +8,13 @@ requirements and the output arrays in detail.
 ## Installation
 
 ```bash
-conda env create -f environment.yml    # creates the env "lbmpre" (Python 3.12)
+conda env create -f ../environment.yml    # creates the env "hemoflow" (Python 3.12)
 ```
 
 ## Usage
 
 ```bash
-conda run -n lbmpre python main.py path/to/case_vox.config
+conda run -n hemoflow python main.py path/to/case_vox.config
 ```
 
 All file names in the JSON config are relative to the config file, and all outputs are

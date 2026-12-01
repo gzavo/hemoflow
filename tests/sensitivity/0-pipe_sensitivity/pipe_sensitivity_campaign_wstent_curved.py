@@ -11,7 +11,6 @@ HEMOFLOW_PATH = os.path.join(SOFTWARE_PATH, "build", "hemoFlow")
 HEMOFLOW_PATH = os.path.abspath(HEMOFLOW_PATH)
 PREPRPOCESSOR_PATH = os.path.join(SOFTWARE_PATH, "preprocessor", "main.py")
 PREPRPOCESSOR_PATH = os.path.abspath(PREPRPOCESSOR_PATH)
-# For LBMpost use the fix-vvuq branch
 TEMPLATE_DIR_PATH = "campaign_dir"
 TEMPLATE_DIR_PATH = os.path.abspath(TEMPLATE_DIR_PATH)
 
@@ -65,16 +64,14 @@ def run_sensitivity_study(client_param):
         uq.actions.Encode(encoder_vox),
         # Voxelization
         uq.actions.ExecuteLocal(
-            f"conda run --live-stream -n lbmpre python {PREPRPOCESSOR_PATH} ./input/input_pipe_vox.config"
+            f"conda run --live-stream -n hemoflow python {PREPRPOCESSOR_PATH} ./input/input_pipe_vox.config"
         ),
         uq.actions.Encode(encoder),
         # Simulation
         #!RUNNING ON 6 CORES
         uq.actions.ExecuteLocal("mpirun -n 16 " + HEMOFLOW_PATH + " input.xml"),
-        # conda env for running LBMpost, livestream for stdio
-        # uq.actions.ExecuteLocal("conda run --live-stream -n lbmpost python "+LBMPOST_PATH+" ./ full"),
         uq.actions.ExecuteLocal(
-            "conda run --live-stream -n lbmpost python pressure_drop.py ./"
+            "conda run --live-stream -n hemoflow python pressure_drop.py ./"
         ),
         uq.actions.Decode(decoder),
     )

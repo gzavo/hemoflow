@@ -1,4 +1,4 @@
-name: lbmpre
+name: hemoflow
 channels:
   - conda-forge
 dependencies:
@@ -7,3 +7,6 @@ dependencies:
   - scipy=1.18
   - vtk=9.7
   - pynrrd=1.1
+  - pyvista
+  - pandas
+  - matplotlib

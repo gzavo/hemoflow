@@ -12,9 +12,7 @@ SOFTWARE_PATH = os.path.abspath(SOFTWARE_PATH)
 HEMOFLOW_PATH = os.path.join(SOFTWARE_PATH, "build", "hemoFlow")
 HEMOFLOW_PATH = os.path.abspath(HEMOFLOW_PATH)
 
-# For LBMpost use the dev branch
-# LBMPOST_PATH = "/home/lsandor/00_software/LBMpost/main.py"
-LBMPOST_PATH = "/home/nan/Documents/github/LBMpost/main.py"
+SACK_SCRIPT_PATH = os.path.abspath(os.path.join(SOFTWARE_PATH, "utils", "sack_mean_velocity.py"))
 TEMPLATE_DIR_PATH = "campaign_dir"
 TEMPLATE_DIR_PATH = os.path.abspath(TEMPLATE_DIR_PATH)
 
@@ -53,10 +51,13 @@ def run_uncertainty_quantification(client_param):
         # Simulation
         #!RUNNING ON 6 CORES
         uq.actions.ExecuteLocal("mpirun -n 6 " + HEMOFLOW_PATH + " input.xml"),
-        # conda env for running LBMpost, livestream for stdio
+        # Volume-averaged velocity in the aneurysm sac, livestream for stdio
         uq.actions.ExecuteLocal(
-            "conda run --live-stream -n lbmpost python " + LBMPOST_PATH + " ./ full --purge"
+            f"conda run --live-stream -n hemoflow python {SACK_SCRIPT_PATH} output "
+            "input/C0002_aneurysm_sac.stl -o postProc/sack_velocity.csv "
+            "-s postProc/static_data.csv"
         ),
+        uq.actions.ExecuteLocal("rm -f output/*.vti"),  # free disk space
         uq.actions.Decode(decoder),
     )
 

@@ -246,21 +246,23 @@ Compile-time switches in `globals.h`:
 
 ---
 
-## Setting up the preprocessor
+## Setting up the preprocessor and post-processing
 
-The preprocessor needs Python 3.12 with NumPy, SciPy, VTK and `pynrrd`. The environment is in `preprocessor/environment.yml`:
+The preprocessor and the verification/post-processing scripts share one
+environment, `hemoflow` (Python 3.12, NumPy 2, SciPy, VTK, `pynrrd`, `pyvista`,
+`pandas`, `matplotlib`), defined in `environment.yml` in the project root:
 
 ```bash
-conda env create -f preprocessor/environment.yml    # creates the env "lbmpre"
-conda activate lbmpre
+conda env create -f environment.yml    # creates the env "hemoflow"
+conda activate hemoflow
 ```
 
-The verification scripts in `tests/` also need `pyvista`, `pandas` and
-`matplotlib` (and `easyvvuq`, `dask` for the campaigns). Keep them in a
-separate environment:
+The UQ campaigns need `easyvvuq` (and `dask`), which does not support NumPy 2
+yet. Keep them in a separate environment:
 
 ```bash
-conda create -n hemoflow-post -c conda-forge python=3.12 pyvista pandas matplotlib
+conda create -n easyvvuq -c conda-forge python=3.12 "numpy<2" pandas dask
+conda activate easyvvuq && pip install easyvvuq
 ```
 
 ---
@@ -268,7 +270,7 @@ conda create -n hemoflow-post -c conda-forge python=3.12 pyvista pandas matplotl
 ## Preparing a geometry (preprocessor)
 
 ```bash
-conda run -n lbmpre python preprocessor/main.py path/to/case_vox.config
+conda run -n hemoflow python preprocessor/main.py path/to/case_vox.config
 ```
 
 All file names in the config are relative to the config file's directory, and
@@ -613,10 +615,10 @@ resistance. The run covers 1.6 s (80 k steps).
 
 ```bash
 cd tests/verification/0-pipe/input
-conda run -n lbmpre python ../../../../preprocessor/main.py ./input_pipe_vox.config   # ~1 s
+conda run -n hemoflow python ../../../../preprocessor/main.py ./input_pipe_vox.config   # ~1 s
 cd ..
 mpirun -np 8 ../../../build/hemoFlow pipe.xml                                        # ~7 min on 10 cores
-conda run -n hemoflow-post python pressure_drop.py .
+conda run -n hemoflow python pressure_drop.py .
 ```
 
 `pressure_drop.py` compares the pressure drop between ¼ and ¾ of the pipe
@@ -646,8 +648,8 @@ of the pipe; dt = 10⁻⁴ s, 4.8 s (48 k steps).
 ```bash
 mpirun -np 10 ../../../build/hemoFlow carreau.xml      # ~5 min on 10 cores
 mpirun -np 10 ../../../build/hemoFlow newtonian.xml    # ~3.5 min
-conda run -n hemoflow-post python carreau_profile.py carreau.xml --calibrate newtonian.xml
-conda run -n hemoflow-post python carreau_profile.py newtonian.xml
+conda run -n hemoflow python carreau_profile.py carreau.xml --calibrate newtonian.xml
+conda run -n hemoflow python carreau_profile.py newtonian.xml
 ```
 
 `carreau_profile.py` compares the flow between 45 % and 80 % of the length
@@ -689,7 +691,7 @@ included). Three voxelization configs are provided in `testcase/input/`:
 
 ```bash
 cd testcase/input
-conda run -n lbmpre python ../../preprocessor/main.py ./voxel_input.config
+conda run -n hemoflow python ../../preprocessor/main.py ./voxel_input.config
 cd ..
 mpirun -np 8 ../build/hemoFlow test_Aneurysm.xml
 ```
@@ -705,10 +707,10 @@ waveform.
 
 ```bash
 cd tests/verification/1-flow_split/input
-conda run -n lbmpre python ../../../../preprocessor/main.py ./input_branch_vox.config   # 5 M elements, ~2 s
+conda run -n hemoflow python ../../../../preprocessor/main.py ./input_branch_vox.config   # 5 M elements, ~2 s
 cd ..
 mpirun -np 20 ../../../build/hemoFlow flow_split.xml      # 80 k steps on 5 M cells: ~1-2 h on 20 cores
-conda run -n hemoflow-post python Murray_check.py .
+conda run -n hemoflow python Murray_check.py .
 ```
 
 `Murray_check.py` measures the flow through each branch 8 voxels inside the
@@ -722,16 +724,23 @@ run with steady inflow (November 2026), the interior measurement gave
 
 Sidewall aneurysm from the
 [Aneurisk](https://ecm2.mathcs.emory.edu/aneuriskweb/about) database with a
-normalised ICA waveform and `murray` outlets. Voxelize with
-`input/voxelize.sh` (~2 s), then run `aneurisk.xml`.
+normalised ICA waveform and `murray` outlets. Voxelize (~2 s), then run
+`aneurisk.xml`:
+
+```bash
+cd tests/verification/2-aneurisk_C0002/input
+conda run -n hemoflow python ../../../../preprocessor/main.py ./input_aneurisk_vox.config
+cd ..
+```
 
 ### 5. Sensitivity and uncertainty campaigns (`tests/sensitivity`, `tests/uncertainty`)
 
 EasyVVUQ campaigns that voxelize, run and post-process parameter sweeps over
 dx, dt, save interval and inflow velocity. Before running them, edit the
 hard-coded `SOFTWARE_PATH` at the top of each `*_campaign.py` /
-`*_test.py`. The aneurysm campaigns call LBMpost, an in-house tool that is not
-public. Results are summarised in `doc/VV/hemoflow_VV.ipynb`.
+`*_test.py`. The aneurysm campaigns compute the sac-averaged velocity with
+`utils/sack_mean_velocity.py` (run in the `hemoflow` environment; the campaign
+itself runs in `easyvvuq`). Results are summarised in `doc/VV/hemoflow_VV.ipynb`.
 
 ---
 
