@@ -1,3 +1,4 @@
+#include <sys/resource.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -26,6 +27,15 @@
 #include <chrono>
 
 using namespace std;
+
+// *** Run statistics, printed at the end of the run (see printRunStatistics)
+static const auto programStart = std::chrono::steady_clock::now();
+static double outputSeconds = 0.0;       // VTK output, including the GPU->CPU copy
+static double checkpointSeconds = 0.0;   // Checkpoint writing, including the GPU->CPU copy
+static double secondsSince(std::chrono::steady_clock::time_point t)
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
 
 
 /* ********** GLOBAL VARIABLES ************/
@@ -1268,6 +1278,66 @@ bool startGpu()
 }
 #endif
 
+
+// Wall time, throughput, memory and MPI layout of the run, reduced over the ranks of the run.
+// Collective: call on all active ranks. (In GPU mode the idle ranks have left by then and are not counted.)
+static void printRunStatistics(double loopSeconds, int steps)
+{
+    MPI_Comm comm = global::mpi().getGlobalCommunicator();
+    int rank = 0, size = 1;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &size);
+
+    // Peak resident memory of this process (Linux: kB)
+    struct rusage usage;
+    getrusage(RUSAGE_SELF, &usage);
+    double rssGB = usage.ru_maxrss * 1024.0 / 1e9;
+    double rssMax = 0, rssMin = 0, rssSum = 0;
+    MPI_Reduce(&rssGB, &rssMax, 1, MPI_DOUBLE, MPI_MAX, 0, comm);
+    MPI_Reduce(&rssGB, &rssMin, 1, MPI_DOUBLE, MPI_MIN, 0, comm);
+    MPI_Reduce(&rssGB, &rssSum, 1, MPI_DOUBLE, MPI_SUM, 0, comm);
+
+    // Nodes: distinct host names
+    char host[MPI_MAX_PROCESSOR_NAME] = {0};
+    int len = 0;
+    MPI_Get_processor_name(host, &len);
+    std::vector<char> hosts(rank == 0 ? (size_t)size * MPI_MAX_PROCESSOR_NAME : 0);
+    MPI_Gather(host, MPI_MAX_PROCESSOR_NAME, MPI_CHAR, hosts.data(), MPI_MAX_PROCESSOR_NAME, MPI_CHAR, 0, comm);
+    std::set<std::string> nodes;
+    for (int r = 0; rank == 0 && r < size; ++r)
+        nodes.insert(std::string(&hosts[(size_t)r * MPI_MAX_PROCESSOR_NAME]));
+
+    // Total wall time since program start (slowest rank)
+    double wallMax = secondsSince(programStart);
+    MPI_Reduce(rank == 0 ? MPI_IN_PLACE : &wallMax, &wallMax, 1, MPI_DOUBLE, MPI_MAX, 0, comm);
+
+    if (rank != 0)
+        return;
+    const double setup = std::max(0.0, wallMax - loopSeconds);
+    const double compute = std::max(0.0, loopSeconds - outputSeconds - checkpointSeconds);
+    std::ostringstream o;
+    o.precision(2);
+    o << std::fixed << endl
+      << "*********** Run statistics ***********" << endl
+      << "Build:             " << (gpuMode ? "GPU" : "CPU") << ", " << (sizeof(T) == sizeof(float) ? "single" : "double")
+      << " precision" << endl
+      << "MPI ranks:         " << size << " on " << nodes.size() << (nodes.size() == 1 ? " node" : " nodes") << endl
+      << "Domain box:        " << Nx << " x " << Ny << " x " << Nz << " (" << (double)Nx * Ny * Nz * 1e-6 << " M cells)" << endl
+      << "Steps:             " << steps << endl
+      << "Wall time total:   " << wallMax << " s" << endl
+      << "  setup:           " << setup << " s  (input, geometry, lattice, before the time loop)" << endl
+      << "  time loop:       " << loopSeconds << " s" << endl
+      << "    compute+comm:  " << compute << " s" << endl
+      << "    VTK output:    " << outputSeconds << " s" << endl
+      << "    checkpoints:   " << checkpointSeconds << " s" << endl;
+    if (steps > 0 && compute > 0.0)
+        o << "Performance:       " << (double)Nx * Ny * Nz * steps / compute * 1e-6
+          << " M updates/s of the domain box (compute+comm only), " << compute / steps * 1e3 << " ms/step" << endl;
+    o << "Peak host memory:  max " << rssMax << " GB, min " << rssMin << " GB per rank, total " << rssSum << " GB" << endl;
+    o << "**************************************" << endl;
+    pcout << o.str();
+}
+
 // GPU mode with idle ranks: release them, with the exit code of the run
 int finishRun(int code)
 {
@@ -1388,6 +1458,7 @@ int runSimulation(std::string const& outDir)
                 pcout << "ERROR: NaN average energy! Saving state and stopping simulation" << std::endl;
                 syncCpuLattice();
                 writeVTK(*lattice, sim, stat_cycle, outputOptions);
+                printRunStatistics(secondsSince(loopStart), stat_cycle - firstStep);
                 return 1;
             }
             if (DEBUG) {
@@ -1417,8 +1488,10 @@ int runSimulation(std::string const& outDir)
         // Save output
         if(stat_cycle >= lastCycleStartIter && stat_cycle % saveFrequency == 0) {
             pcout << "Writing output at: " << stat_cycle << " (" << stat_cycle*sim.C_t << " s)." << endl;
+            auto t0 = std::chrono::steady_clock::now();
             syncCpuLattice();
             writeVTK(*lattice, sim, stat_cycle, outputOptions);
+            outputSeconds += secondsSince(t0);
         }
 
         if(useCheckpoint && (stat_cycle % checkpointFrequency == 0)) {
@@ -1436,9 +1509,11 @@ int runSimulation(std::string const& outDir)
 
             global::mpi().barrier();
 
+            auto t0 = std::chrono::steady_clock::now();
             plb_ofstream ofile(chkParamFile.c_str()); ofile << stat_cycle << endl;
             syncCpuLattice();
             saveLattice(*lattice, chkDataFile, gpuMode);
+            checkpointSeconds += secondsSince(t0);
         }
     } // End of main loop
 
@@ -1447,6 +1522,8 @@ int runSimulation(std::string const& outDir)
         pcout << "Time loop: " << loopSeconds << " s for " << stat_cycle - firstStep << " steps ("
               << (double)Nx * Ny * Nz * (stat_cycle - firstStep) / loopSeconds * 1e-6
               << " M updates/s of the domain box, " << (gpuMode ? "GPU" : "CPU") << ")." << endl;
+
+    printRunStatistics(loopSeconds, stat_cycle - firstStep);
 
     pcout << endl << "Simulation done successfully :)" << endl;
 
