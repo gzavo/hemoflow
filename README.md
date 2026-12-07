@@ -12,8 +12,8 @@ haemodynamic effect of a device can be compared against the untreated case.
 The solver is built on the [Palabos](https://palabos.unige.ch) library
 (D3Q19 lattice, regularized BGK collision with Guo forcing). Palabos is an
 external dependency that ships with this repository in `palabos/` (upstream
-master after release 2.3.0, with one local patch listed in [doc/dev/TODO.md](doc/dev/TODO.md));
-it is not developed here.
+master commit 4127697 of 3 April 2026, after release 2.3.0, with the two HemoFlow patches in
+`patches/palabos/`); it is not developed here.
 
 * Language: C++ (solver), Python (preprocessing and post-processing scripts)
 * Parallelism: MPI (Palabos block decomposition)
@@ -81,9 +81,10 @@ it is not developed here.
 | `tests/sensitivity/`, `tests/uncertainty/` | [EasyVVUQ](https://github.com/UCL-CCS/EasyVVUQ) sensitivity and uncertainty campaigns |
 | `doc/VV/` | Verification and validation notebook (`hemoflow_VV.ipynb`) and its data |
 | `doc/paraview_wss_calc.txt` | How to compute wall shear stress in ParaView from the stress output |
-| `palabos/` | Vendored Palabos library (external dependency): `src/` and `externalLibraries/` of upstream master after 2.3.0 |
+| `palabos/` | Vendored Palabos library (external dependency): `src/`, `externalLibraries/` and `dco/` of upstream master commit 4127697 (after 2.3.0), patched |
+| `patches/palabos/` | The HemoFlow patches to Palabos, each with the reason; `scripts/setup_palabos.sh` applies them |
 | `external/` | Vendored [HighFive](https://github.com/BlueBrain/HighFive) (HDF5 C++ wrapper) and [cnpy](https://github.com/rogersce/cnpy) (`.npz` reader) |
-| `scripts/`, `utils/` | Cluster job/environment scripts and small helpers (output compression) |
+| `scripts/`, `utils/` | Palabos setup (`setup_palabos.sh`), one GPU per MPI rank (`gpu_bind.sh`), cluster job/environment scripts and small helpers (output compression) |
 
 ---
 
@@ -102,6 +103,16 @@ it is not developed here.
 Palabos, HighFive and cnpy come with the repository; nothing else needs
 to be downloaded.
 
+`palabos/` is upstream Palabos at a pinned commit with the patches of `patches/palabos/`
+applied. `scripts/setup_palabos.sh` creates it from these: it fetches the commit from
+gitlab.com, applies the patches and keeps only what the build uses. `--check` compares an
+existing `palabos/` with that result and lists any differences; `--force` replaces it.
+`palabos/HEMOFLOW_PATCHES` records the commit and the patches. CMake stops with a message
+when this record does not match `scripts/setup_palabos.sh` and `patches/palabos/`, because an
+unpatched Palabos fails to link and gives wrong results on several GPU blocks. Change
+Palabos only through a new patch in `patches/palabos/`, then run
+`scripts/setup_palabos.sh --force`.
+
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 8
@@ -109,6 +120,10 @@ cmake --build build -j 8
 
 The executable is `build/hemoFlow`. The first build compiles all of Palabos
 and takes a few minutes; later builds only recompile the HemoFlow sources.
+
+`build/hemoUnitTests` (also run by `ctest --test-dir build`) checks that the per-cell physics
+of `cellPhysics.h` reproduces the Palabos and HemoFlow CPU code bit for bit, in single and
+double precision.
 
 Tested toolchains (November 2026):
 
@@ -135,6 +150,92 @@ current module versions will differ.
 | `ENABLE_MPI` | `ON` | Build with MPI |
 | `BUILD_HDF5` | `ON` | Use parallel HDF5 if it is found (a warning is printed otherwise) |
 | `CMAKE_CXX_STANDARD` | `20` | C++ standard; Palabos needs at least C++20 |
+| `HEMOFLOW_PRECISION` | empty | `single` or `double` floating-point type of the solver; empty means `double`, or `single` with `HEMOFLOW_GPU`. Single-precision builds flush denormal floats to zero on the CPU. |
+| `HEMOFLOW_GPU` | `OFF` | GPU build with `nvc++` (see below; in development) |
+| `HEMOFLOW_STDPAR` | `gpu` | GPU build: `gpu`, or `multicore` to run the same parallel code on CPU threads |
+| `HEMOFLOW_GPU_ARCH` | `ccnative` | GPU build: target compute capability, e.g. `cc86` (RTX A1000), `cc80` (A100), `cc90` (H100) |
+
+### GPU build (in development)
+
+The port to NVIDIA GPUs is documented in [doc/dev/TODO-GPU.md](doc/dev/TODO-GPU.md). The GPU
+build compiles HemoFlow and Palabos with `nvc++ -stdpar` from the NVIDIA HPC SDK (tested with
+26.11) and runs the time loop on one or several GPUs, in single precision by default.
+
+```bash
+cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=nvc++ -DHEMOFLOW_GPU=ON \
+      -DMPI_CXX_COMPILER=$NVCOMPILERS/$NVARCH/26.11/comm_libs/mpi/bin/mpicxx
+cmake --build build-gpu -j 8
+mpirun -np 16 ./build-gpu/hemoFlow case.xml     # the SDK's mpirun
+./build-gpu/gpuSmoke 64 1 200 hemo   # GPU check: n, blocks per axis, steps, model (bgk|hemo|carreau)
+```
+
+**Where the GPU build runs a case.**
+- **GPU.** One dense block per GPU, in single precision. With one GPU the whole domain is one
+  block on the GPU of MPI rank 0; the other ranks give back their GPU memory and wait for the
+  end. With several GPUs (see below) the domain is split into one block per GPU.
+- **CPU fallback.** At start-up the solver estimates the GPU memory of each block (about
+  190 bytes per voxel of the geometry's bounding box in single precision, e.g. 4.3 GB for
+  NAP180 at 20 M voxels) and compares it with the free memory of its GPU. If the case does not
+  fit, it runs on the CPU instead, with the sparse multi-block decomposition (`<sparse>`,
+  `<blockSize>`) on all MPI ranks of the launch.
+- **Not on the GPU yet,** also run on the CPU:
+  - free-outflow openings;
+  - `LES 1`;
+  - openings that touch an edge of the bounding box (geometry files of older preprocessor
+    versions).
+- **On the GPU:** velocity, Murray and pressure openings (also with waveforms), Newtonian and
+  Carreau-Yasuda fluid, flow diverters (porous voxels with their resistance multipliers).
+- **How to launch.** Start the GPU build with as many MPI ranks as the CPU fallback should use.
+  The log says where the case runs and why (`Execution: GPU ...` or `Execution: CPU (...)`).
+  `<simulation><device>` forces one or the other.
+- **Several GPUs.** On each node the ranks, in rank order, take one GPU each; ranks beyond the
+  number of GPUs wait. The blocks exchange their boundaries over MPI, and the log lists the
+  GPU and the block of every rank. Results are the same as on one GPU (tested with several
+  ranks sharing one GPU; speed on a machine with several GPUs not measured yet). Let the
+  launcher give each rank its own GPU, otherwise every rank also keeps a CUDA context of about
+  120 MB on the first GPU of the node:
+
+  ```bash
+  srun --ntasks-per-node=4 --gpus-per-task=1 ./build-gpu/hemoFlow case.xml      # Slurm
+  mpirun -np 4 scripts/gpu_bind.sh ./build-gpu/hemoFlow case.xml                # Open MPI or MPICH
+  ```
+
+  Each GPU should hold a few million voxels at least: the exchange does not overlap the
+  computation.
+
+**Results and speed** (RTX A1000, details in TODO-GPU.md).
+- **Accuracy.** A GPU build in double precision gives the output of the CPU build, to round-off
+  (also with a flow diverter). In single precision it agrees with the CPU single-precision
+  build to float rounding (about 10⁻⁶, up to 3·10⁻⁵ at peak systole), over full cardiac cycles
+  of the verification cases (pipe, Carreau pipe, C0002 Murray split, NAP180 with flow
+  diverter). Against the CPU in double precision, a full cycle of NAP180 with its flow
+  diverter differs by at most 0.024 % of the peak velocity (0.01 % next to the device) and
+  0.04 Pa. The pipe (test case 1) gives 78.70 Pa on the GPU against 78.72 Pa for the CPU in
+  double precision; the Carreau pipe and the Murray split give the CPU's results.
+- **Speed.** The pipe validation (80 k steps) takes 67 s on the GPU against 263-358 s on 16 CPU
+  cores. NAP180 at 5 M voxels with its flow diverter runs at about 720 M cell updates/s, for
+  Newtonian and Carreau blood alike: 2.8 s for 400 steps, against about 8 s for the 16-core
+  single-precision CPU run.
+- **Output.** At 5 M voxels an output of velocity and pressure takes about 0.65 s and a
+  checkpoint about 2 s (16 CPU ranks: about 3 s per output).
+- **Size.** One 8 GB GPU holds NAP180 at 20 M voxels as one block (4.3 GB) and runs it at about
+  810 M cell updates/s; the run needs about 11 GB of host memory. One block per GPU is also the
+  fastest layout: the sparse decomposition on the GPU allocates fewer cells but is slower
+  (TODO-GPU.md, Phase 6).
+
+Output files and checkpoints have the same format on GPU and CPU; a run can be restarted on
+either.
+
+**MPI.**
+- Use the `mpirun` that belongs to the MPI a binary was built with. With the HPC SDK first in
+  `PATH`, `mpirun` is the SDK's Open MPI 5; a GCC build against the Ubuntu Open MPI then needs
+  `/usr/bin/mpirun`.
+- The GPU build sets `UCX_TLS=^cuda` and `OMPI_MCA_coll_ucc_enable=0` before `MPI_Init`, unless
+  they are already set. With the CUDA parts of HPC-X's UCX and UCC, CPU runs of the GPU build
+  were several times slower, and the waiting ranks of a GPU run crashed at the end. Messages
+  between GPUs then go through host memory. On a cluster with several GPUs per job, CUDA-aware
+  transports (e.g. `UCX_TLS=all`, set before the launch) may make the exchange faster; not
+  tested yet.
 
 Compile-time switches in `globals.h`:
 
@@ -345,7 +446,7 @@ arbitrarily close to each other.
   μ∞ = 0.00345 Pa·s, λ = 3.313 s, n = 0.3568 and a = 2 (the Carreau model).
   Every cell takes its viscosity from its own shear rate at every time step.
   The shear rate itself depends on the viscosity, and the solver solves this
-  relation to round-off (`rheology.h`). ρ scales the pressure and stress
+  relation to round-off, in the precision of the build (`rheology.h`). ρ scales the pressure and stress
   values and, for the Carreau model, converts μ to ν.
 * If `<dt>` is given, the relaxation rate follows from dx, dt and ν. If it is
   omitted, ω = 1 and dt = dx²/(6ν). For the Carreau model ν is the lowest
@@ -373,6 +474,7 @@ An annotated template is in `template_config.xml` (same as
 | `mode` | no | Boundary-condition mode: none (default), `murray` or `pzero`, see below |
 | `sparse` | no | `true` (default): only allocate the blocks that contain the vessel. `false`: allocate the whole bounding box. Both give identical results. |
 | `blockSize` | no | Block size of the sparse decomposition [lattice nodes], default 24 |
+| `device` | no | GPU build only: `auto` (default) runs on the GPU when the case is supported there and fits its memory, otherwise on the CPU; `gpu` makes that an error instead; `cpu` always runs on the CPU. See "GPU build". |
 
 The **simulated time is `cycle` × period**, where the period is the last time
 entry of the first waveform file found among the openings. At least one
