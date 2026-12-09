@@ -73,6 +73,8 @@ def main():
     ap.add_argument("-o", "--out", default="sack_velocity.csv", help="per-file CSV")
     ap.add_argument("-s", "--static", help="one-row CSV with the time average, column "
                     "ane_0_velocity_vol_avg (for the EasyVVUQ decoders)")
+    ap.add_argument("--last-fraction", type=float, default=1.0, help="the time average (--static, printed) uses "
+                    "only the last fraction of the files, e.g. 0.3333 for the last of 3 cycles; the per-file CSV keeps all")
     args = ap.parse_args()
 
     files = sorted(glob.glob(os.path.join(args.output_dir, "*.vti")), key=step_of)
@@ -112,13 +114,14 @@ def main():
         w = csv.writer(f)
         w.writerow(["step", "n_cells", "volume", "mean_velocity_magnitude"])
         w.writerows(rows)
-    mean_all = np.mean([r[3] for r in rows])
+    last = rows[len(rows) - max(1, round(len(rows) * args.last_fraction)):]
+    mean_all = np.mean([r[3] for r in last])
     if args.static:
         with open(args.static, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["ane_0_velocity_vol_avg"])
             w.writerow([mean_all])
-    print(f"time-averaged over {len(rows)} files: {mean_all:.6g}  -> {args.out}")
+    print(f"time-averaged over {len(last)} of {len(rows)} files: {mean_all:.6g}  -> {args.out}")
 
 
 if __name__ == "__main__":

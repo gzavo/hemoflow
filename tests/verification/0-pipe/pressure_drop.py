@@ -44,13 +44,14 @@ def poiseuille_1d(y, D=1.0, mu=1.0, dp=1.0, L=1.0):
     return u
 
 
-def main(path):
+def main(path, npz="input/vox_pipe_c.npz", output="output", csv="output.csv"):
+    stem = os.path.splitext(csv)[0]   # profile plot and data are written next to the CSV
 
-    timesteps = glob.glob(os.path.join(path, "output/**/*.vti"), recursive=True)
+    timesteps = glob.glob(os.path.join(path, output, "**/*.vti"), recursive=True)
     timesteps = sorted(timesteps)
     pointdata = pv.read(timesteps[-1])
     # The output grid may be in the units of the input STL (mm); put it back into m
-    geom = np.load(os.path.join(path, "input", "vox_pipe_c.npz"))
+    geom = np.load(os.path.join(path, npz))
     flags, dx_geom = geom["geometryFlag"], geom["dx"][0]
     pointdata.spacing = (dx_geom, dx_geom, dx_geom)
     pointdata.origin = tuple(geom["origin"])
@@ -105,9 +106,9 @@ def main(path):
     ax.set(xlabel="Z coordinate", ylabel="Velocity magnitude (m/s)")
     ax.grid()
 
-    fig.savefig("profile_comp.png")
+    fig.savefig(f"{stem}_profile.png")
 
-    np.savetxt("profile.csv", velocity_profile["velocity_magnitude"], delimiter=",")
+    np.savetxt(f"{stem}_profile.csv", velocity_profile["velocity_magnitude"], delimiter=",")
 
     print(f"Pipe diameter {D_pipe}")
     print(f"Distance between measurement {L_dp}")
@@ -122,17 +123,21 @@ def main(path):
             "inlet_VFR": [inlet["VFR"][0]],
             "outlet_VFR": [outlet["VFR"][0]],
             "pressure_drop": [pressure_drop],
+            "pressure_drop_poiseuille": [dp_Poiseuille],
             "pressure_drop_diff": [dp_diff],
         }
     )
 
-    dataframe.to_csv("output.csv")
+    dataframe.to_csv(csv)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("d", default="./", help="Path to directory", type=str)
 
+    parser.add_argument("--npz", default="input/vox_pipe_c.npz", help="Geometry file, relative to the case directory")
+    parser.add_argument("--output", default="output", help="Output directory, relative to the case directory")
+    parser.add_argument("--csv", default="output.csv", help="Result CSV; the profile plot and data go next to it as <name>_profile.png/.csv")
     args = parser.parse_args()
 
-    main(path=os.path.abspath(args.d))
+    main(path=os.path.abspath(args.d), npz=args.npz, output=args.output, csv=args.csv)

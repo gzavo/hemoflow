@@ -1,7 +1,7 @@
 
     <simulation>
 
-        <dt>2e-5</dt>	<!-- Desired stime step size [s]. This defines the balance between accuracy and computational cost. -->
+        <dt>1.5e-5</dt>	<!-- Desired stime step size [s]. This defines the balance between accuracy and computational cost. -->
 
         <blockSize>24</blockSize>	<!-- Block size of the sparse decomposition (side length, LB nodes). -->
 
@@ -48,5 +48,3 @@
         <quadCoeff>0</quadCoeff>
 
     </flowdiverter>
-
-    

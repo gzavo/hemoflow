@@ -15,6 +15,7 @@ Usage: python carreau_profile.py carreau.xml [--calibrate newtonian.xml]
 """
 
 import argparse
+import csv
 import glob
 import os
 import re
@@ -125,13 +126,29 @@ def measure(cfg):
     return dict(fluid=fluid, dx=dx, nx=nx, files=files, last=last, prev=prev, G=G_sim, Q=Q_sim, R=R_area)
 
 
-def main(xml_file, calibrate=None):
+def write_summary(path, row):
+    """One CSV row per (case, radius basis); a repeated run replaces its row."""
+    rows = []
+    if os.path.exists(path):
+        with open(path, newline="") as f:
+            rows = [r for r in csv.DictReader(f) if (r["case"], r["radius_basis"]) != (row["case"], row["radius_basis"])]
+    new = {k: (f"{v:.6g}" if isinstance(v, (float, np.floating)) else v) for k, v in row.items()}
+    fields = list(dict.fromkeys([k for r in rows for k in r] + list(new)))
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, restval="")
+        w.writeheader()
+        w.writerows(rows + [new])
+
+
+def main(xml_file, calibrate=None, csv_path=None, profile_csv=None):
     cfg = read_config(xml_file)
     m = measure(cfg)
     fluid, dx, nx, files, last, prev = (m[k] for k in ("fluid", "dx", "nx", "files", "last", "prev"))
     G_sim, Q_sim, R = m["G"], m["Q"], m["R"]
     radius_note = "radius of the lumen area"
+    radius_basis = "lumen_area"
     if calibrate:
+        radius_basis = "calibrated"
         ref_cfg = read_config(calibrate)
         assert ref_cfg["model"] == "newtonian", "--calibrate needs a Newtonian run"
         ref = measure(ref_cfg)
@@ -154,23 +171,35 @@ def main(xml_file, calibrate=None):
     interior = r < R - 1.5 * dx                          # exclude the wall-adjacent ring
     steady = np.abs(last["velocity"] - prev["velocity"]).max() / peak
 
+    u_mean = Q_sim / (np.pi * m["R"]**2)
+    G_diff, peak_diff = (G_sim / G_an - 1) * 100, (u_sim.max() / peak - 1) * 100
+    row = {"case": os.path.splitext(os.path.basename(xml_file))[0], "model": cfg["model"], "radius_basis": radius_basis,
+           "radius_mm": R * 1e3, "Q_m3s": Q_sim, "mean_velocity_ms": u_mean,
+           "G_sim_Pa_m": G_sim, "G_analytical_Pa_m": G_an, "G_diff_pct": G_diff,
+           "G_newtonian_Pa_m": G_newt, "peak_sim_ms": u_sim.max(), "peak_analytical_ms": peak,
+           "peak_diff_pct": peak_diff, "steady_change": steady}
+    profile = {"r_mm": r * 1e3, "u_sim_ms": u_sim, "u_analytical_ms": u_ref}
     print(f"Model: {cfg['model']}, outputs {os.path.basename(files[-2])} and {os.path.basename(files[-1])}")
     print(f"Radius {R * 1e3:.4f} mm ({radius_note})")
-    print(f"Flow rate {Q_sim:.4e} m^3/s, mean velocity over the lumen {Q_sim / (np.pi * m['R']**2):.4f} m/s")
+    print(f"Flow rate {Q_sim:.4e} m^3/s, mean velocity over the lumen {u_mean:.4f} m/s")
     print(f"Change between the last two outputs: {steady:.1e} of the peak velocity")
     print(f"Pressure gradient: simulated {G_sim:.2f} Pa/m, analytical {G_an:.2f} Pa/m "
-          f"({(G_sim / G_an - 1) * 100:+.2f} %); Newtonian at mu = {mu_min} Pa s: {G_newt:.2f} Pa/m")
-    print(f"Peak velocity: simulated {u_sim.max():.5f} m/s, analytical {peak:.5f} m/s ({(u_sim.max() / peak - 1) * 100:+.2f} %)")
+          f"({G_diff:+.2f} %); Newtonian at mu = {mu_min} Pa s: {G_newt:.2f} Pa/m")
+    print(f"Peak velocity: simulated {u_sim.max():.5f} m/s, analytical {peak:.5f} m/s ({peak_diff:+.2f} %)")
     err = (u_sim - u_ref)[interior] / peak
-    print(f"Profile error (not counting the wall-adjacent ring): RMS {np.sqrt(np.mean(err**2)) * 100:.2f} %, "
-          f"max {np.abs(err).max() * 100:.2f} % of the peak velocity")
+    rms, err_max = np.sqrt(np.mean(err**2)) * 100, np.abs(err).max() * 100
+    row.update(profile_rms_pct=rms, profile_max_pct=err_max)
+    print(f"Profile error (not counting the wall-adjacent ring): RMS {rms:.2f} %, max {err_max:.2f} % of the peak velocity")
     if "viscosity" in last and cfg["model"] == "carreau":
         mu_sim = last["viscosity"][i][fluid[i]]
         mu_ref = np.interp(r, r_an, mu(g_an))
         band = (r > 0.2 * R) & interior
         rel = mu_sim[band] / mu_ref[band] - 1
-        print(f"Viscosity at 0.2 R < r < R - 1.5 dx: median {np.median(np.abs(rel)) * 100:.2f} %, "
-              f"max {np.abs(rel).max() * 100:.2f} % from mu(g_analytical(r)); "
+        median, rel_max = np.median(np.abs(rel)) * 100, np.abs(rel).max() * 100
+        row.update(visc_median_pct=median, visc_max_pct=rel_max)
+        profile.update(viscosity_sim_Pas=mu_sim, viscosity_analytical_Pas=mu_ref)
+        print(f"Viscosity at 0.2 R < r < R - 1.5 dx: median {median:.2f} %, "
+              f"max {rel_max:.2f} % from mu(g_analytical(r)); "
               f"range {mu_sim[band].min():.5f}-{mu_sim[band].max():.5f} Pa s")
 
     if "stress" in last:
@@ -179,8 +208,19 @@ def main(xml_file, calibrate=None):
         shear = np.hypot(sigma[:, 1], sigma[:, 2])
         band = (r > 0.2 * R) & interior
         rel = shear[band] / (G_sim * r[band] / 2) - 1
-        print(f"Shear stress at 0.2 R < r < R - 1.5 dx against G r / 2: median {np.median(np.abs(rel)) * 100:.2f} %, "
-              f"max {np.abs(rel).max() * 100:.2f} %")
+        median, rel_max = np.median(np.abs(rel)) * 100, np.abs(rel).max() * 100
+        row.update(stress_median_pct=median, stress_max_pct=rel_max)
+        profile.update(shear_stress_sim_Pa=shear, shear_stress_analytical_Pa=G_sim * r / 2)
+        print(f"Shear stress at 0.2 R < r < R - 1.5 dx against G r / 2: median {median:.2f} %, max {rel_max:.2f} %")
+
+    if csv_path:
+        write_summary(csv_path, row)
+    if profile_csv:
+        order = np.argsort(profile["r_mm"])
+        with open(profile_csv, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(profile)
+            w.writerows(zip(*[np.asarray(v)[order] for v in profile.values()]))
 
     try:
         import matplotlib
@@ -204,5 +244,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("config", help="Solver configuration (carreau.xml or newtonian.xml)")
     parser.add_argument("--calibrate", metavar="NEWTONIAN_XML", help="Take the effective radius from this Newtonian run")
+    parser.add_argument("--csv", metavar="FILE", help="Summary CSV: one row per case and radius basis (an existing row is replaced)")
+    parser.add_argument("--profile-csv", metavar="FILE", help="Radial profile of the middle cross-section, one row per fluid voxel")
     args = parser.parse_args()
-    main(args.config, args.calibrate)
+    main(args.config, args.calibrate, args.csv, args.profile_csv)

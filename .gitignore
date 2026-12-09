@@ -66,3 +66,4 @@ temp*/
 #testcase*/
 *.npz
 *.nrrd
+*.vti

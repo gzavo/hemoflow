@@ -30,15 +30,11 @@ option(HEMOFLOW_GPU "Build for NVIDIA GPUs with nvc++ -stdpar (NVIDIA HPC SDK)" 
 set(HEMOFLOW_STDPAR "gpu" CACHE STRING "nvc++ -stdpar target of the GPU build: gpu, or multicore to run the same code on CPU threads")
 set_property(CACHE HEMOFLOW_STDPAR PROPERTY STRINGS "gpu" "multicore")
 set(HEMOFLOW_GPU_ARCH "ccnative" CACHE STRING "nvc++ -gpu= compute capability: ccnative (the GPU of this machine), cc86 (RTX A1000), cc80 (A100), cc90 (H100), or a comma-separated list")
-# Floating-point type of the solver (T in globals.h). Single precision by default on the GPU.
-set(HEMOFLOW_PRECISION "" CACHE STRING "Floating-point type of the solver: single or double (empty: single with HEMOFLOW_GPU, double otherwise)")
+# Floating-point type of the solver (T in globals.h). Single precision by default.
+set(HEMOFLOW_PRECISION "" CACHE STRING "Floating-point type of the solver: single or double (empty: single)")
 set_property(CACHE HEMOFLOW_PRECISION PROPERTY STRINGS "" "single" "double")
 if(HEMOFLOW_PRECISION STREQUAL "")
-    if(HEMOFLOW_GPU)
-        set(HEMOFLOW_PRECISION_USED "single")
-    else()
-        set(HEMOFLOW_PRECISION_USED "double")
-    endif()
+    set(HEMOFLOW_PRECISION_USED "single")
 elseif(HEMOFLOW_PRECISION STREQUAL "single" OR HEMOFLOW_PRECISION STREQUAL "double")
     set(HEMOFLOW_PRECISION_USED "${HEMOFLOW_PRECISION}")
 else()

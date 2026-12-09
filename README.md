@@ -150,7 +150,7 @@ current module versions will differ.
 | `ENABLE_MPI` | `ON` | Build with MPI |
 | `BUILD_HDF5` | `ON` | Use parallel HDF5 if it is found (a warning is printed otherwise) |
 | `CMAKE_CXX_STANDARD` | `20` | C++ standard; Palabos needs at least C++20 |
-| `HEMOFLOW_PRECISION` | empty | `single` or `double` floating-point type of the solver; empty means `double`, or `single` with `HEMOFLOW_GPU`. Single-precision builds flush denormal floats to zero on the CPU. |
+| `HEMOFLOW_PRECISION` | empty | `single` or `double` floating-point type of the solver; empty means `single`; use `double` as the reference for verification. Single-precision builds flush denormal floats to zero on the CPU. |
 | `HEMOFLOW_GPU` | `OFF` | GPU build with `nvc++` (see below; in development) |
 | `HEMOFLOW_STDPAR` | `gpu` | GPU build: `gpu`, or `multicore` to run the same parallel code on CPU threads |
 | `HEMOFLOW_GPU_ARCH` | `ccnative` | GPU build: target compute capability, e.g. `cc86` (RTX A1000), `cc80` (A100), `cc90` (H100) |
@@ -623,7 +623,7 @@ conda run -n hemoflow python pressure_drop.py .
 
 `pressure_drop.py` compares the pressure drop between ¼ and ¾ of the pipe
 length with Hagen–Poiseuille for the simulated lumen, and writes
-`output.csv` and `profile_comp.png`.
+`output.csv` with the profile plot and data next to it (`output_profile.png`, `output_profile.csv`).
 
 **Reference result** (November 2026, current preprocessor):
 

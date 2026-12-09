@@ -10,6 +10,7 @@ approximately.
 Usage: python Murray_check.py <case directory> [--npz input/vox_branch_5M_c.npz] [--depth 8]
 """
 import argparse
+import csv
 import glob
 import os
 
@@ -65,7 +66,15 @@ def opening_planes(flags, labels, normals, depth):
     return planes
 
 
-def main(path, npz, depth):
+def write_rows(path, header, rows):
+    if path:
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(header)
+            w.writerows(rows)
+
+
+def main(path, npz, depth, output="output", csv_path=None, summary_path=None):
     geom = np.load(os.path.join(path, npz))
     flags, dx = geom["geometryFlag"], float(geom["dx"][0])
     labels, radii = [int(l) for l in geom["openingIndex"]], list(geom["openingRadius"])
@@ -76,11 +85,14 @@ def main(path, npz, depth):
     sum_d3 = sum(d3[l] for l in outlets)
     planes = opening_planes(flags, labels, normals, depth)
 
-    timesteps = sorted(glob.glob(os.path.join(path, "output", "**", "*.vti"), recursive=True))
+    timesteps = sorted(glob.glob(os.path.join(path, output, "**", "*.vti"), recursive=True))
     if not timesteps:
-        raise SystemExit(f"No .vti files found in {os.path.join(path, 'output')}")
+        raise SystemExit(f"No .vti files found in {os.path.join(path, output)}")
 
+    flows, summary = [], []
     for timestep in timesteps:
+        name = os.path.basename(timestep)
+        step = int("".join(ch for ch in name if ch.isdigit()))
         u = load_velocity(timestep)
         flux = {}
         for label, (axis, sign, plane, mask) in planes.items():
@@ -89,13 +101,18 @@ def main(path, npz, depth):
             flux[label] = sign * u[tuple(index)][..., axis][mask].sum() * dx * dx   # inflow positive
         q_in = flux[inlet]
         q_out = -sum(flux[l] for l in outlets)
-        print(f"{os.path.basename(timestep)}: inlet VFR {q_in:.4e} m^3/s, sum of outlet VFR {q_out:.4e} m^3/s, "
-              f"difference {(q_in - q_out) / q_in:.2%}")
+        summary.append([name, step, q_in, q_out, (q_in - q_out) / q_in * 100])
+        flows.append([name, step, inlet, "inlet", radii[labels.index(inlet)] * 1e3, q_in, "", ""])
+        print(f"{name}: inlet VFR {q_in:.4e} m^3/s, sum of outlet VFR {q_out:.4e} m^3/s, difference {summary[-1][4] / 100:.2%}")
         for l in outlets:
             share = q_in * d3[l] / sum_d3
-            kind = "pressure outlet" if l == pressure_outlet else "Murray outlet"
-            print(f"    {kind} {l}: VFR {-flux[l]:.4e} m^3/s, Murray share {share:.4e} m^3/s, "
-                  f"difference {(-flux[l] - share) / share:.2%}")
+            kind = "pressure_outlet" if l == pressure_outlet else "murray_outlet"
+            flows.append([name, step, l, kind, radii[labels.index(l)] * 1e3, -flux[l], share, (-flux[l] - share) / share * 100])
+            print(f"    {kind.replace('_', ' ')} {l}: VFR {-flux[l]:.4e} m^3/s, Murray share {share:.4e} m^3/s, "
+                  f"difference {flows[-1][7] / 100:.2%}")
+
+    write_rows(csv_path, ["output", "step", "opening", "kind", "radius_mm", "VFR_m3s", "murray_share_m3s", "diff_pct"], flows)
+    write_rows(summary_path, ["output", "step", "inlet_VFR_m3s", "outlet_VFR_m3s", "inlet_outlet_diff_pct"], summary)
 
 
 if __name__ == "__main__":
@@ -104,5 +121,8 @@ if __name__ == "__main__":
     parser.add_argument("--npz", default=os.path.join("input", "vox_branch_5M_c.npz"),
                         help="Geometry file, relative to the case directory")
     parser.add_argument("--depth", type=int, default=8, help="Distance of the measurement planes from the openings [voxels]")
+    parser.add_argument("--output", default="output", help="Output directory, relative to the case directory")
+    parser.add_argument("--csv", metavar="FILE", help="Flow of every opening for every output file")
+    parser.add_argument("--summary-csv", metavar="FILE", help="Inlet and total outlet flow for every output file")
     args = parser.parse_args()
-    main(os.path.abspath(args.d), args.npz, args.depth)
+    main(os.path.abspath(args.d), args.npz, args.depth, args.output, args.csv, args.summary_csv)
